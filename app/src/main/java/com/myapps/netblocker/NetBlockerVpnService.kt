@@ -18,6 +18,7 @@ import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.io.FileInputStream
+import java.io.FileOutputStream
 
 class NetBlockerVpnService : VpnService() {
 
@@ -45,6 +46,7 @@ class NetBlockerVpnService : VpnService() {
 
     private var vpnInterface: ParcelFileDescriptor? = null
     private var drainThread: Thread? = null
+    private var establishedBlockedUids: Set<Int> = emptySet()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val expiryRunnable = Runnable {
         if (NetBlockerPrefs.isFirewallEnabled(this)) {
@@ -64,9 +66,34 @@ class NetBlockerVpnService : VpnService() {
         }
 
         NetBlockerPrefs.setFirewallEnabled(this, true)
-        configureVpn()
+        val activeBlocked = NetBlockerPrefs.getActiveBlockedPackages(this)
+        if (vpnInterface == null || resolveUids(activeBlocked) != establishedBlockedUids) {
+            configureVpn()
+        } else {
+            // Tunnel already matches the blocked set; only refresh UI state.
+            startForegroundWithNotification(activeBlocked.size)
+            scheduleNextExpiry()
+        }
         notifyUiChanged()
         return START_STICKY
+    }
+
+    private fun resolveUids(packages: Set<String>): Set<Int> {
+        val uids = mutableSetOf<Int>()
+        for (pkg in packages) {
+            try {
+                uids.add(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        packageManager.getPackageUid(pkg, PackageManager.PackageInfoFlags.of(0))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        packageManager.getPackageUid(pkg, 0)
+                    }
+                )
+            } catch (_: Exception) {
+            }
+        }
+        return uids
     }
 
     private fun configureVpn() {
@@ -111,20 +138,37 @@ class NetBlockerVpnService : VpnService() {
         } catch (_: Exception) {
             null
         }
+        establishedBlockedUids = if (vpnInterface != null) resolveUids(activeBlocked) else emptySet()
 
         val pfd = vpnInterface
         if (pfd != null) {
             drainThread = Thread {
                 val buffer = ByteArray(4096)
+                val input = FileInputStream(pfd.fileDescriptor)
+                val output = FileOutputStream(pfd.fileDescriptor)
                 try {
-                    FileInputStream(pfd.fileDescriptor).use { input ->
-                        while (!Thread.currentThread().isInterrupted) {
-                            val len = input.read(buffer)
-                            if (len < 0) break
-                            // Sinkhole: silently drop packets from blocked apps
+                    while (!Thread.currentThread().isInterrupted) {
+                        val len = try {
+                            input.read(buffer)
+                        } catch (_: Exception) {
+                            break
+                        }
+                        if (len < 0) break
+                        if (len == 0) continue
+                        try {
+                            // Fail fast: reject so blocked apps stop retrying and the
+                            // radio can sleep instead of silently dropping packets.
+                            val reject = RejectPacketFactory.buildReject(buffer, len)
+                            if (reject != null) output.write(reject)
+                        } catch (_: Exception) {
+                            // Malformed packet; keep draining.
                         }
                     }
-                } catch (_: Exception) {
+                } finally {
+                    try {
+                        input.close()
+                    } catch (_: Exception) {
+                    }
                 }
             }.apply {
                 isDaemon = true
@@ -152,6 +196,7 @@ class NetBlockerVpnService : VpnService() {
         } catch (_: Exception) {
         }
         vpnInterface = null
+        establishedBlockedUids = emptySet()
     }
 
     private fun startForegroundWithNotification(blockedCount: Int) {
