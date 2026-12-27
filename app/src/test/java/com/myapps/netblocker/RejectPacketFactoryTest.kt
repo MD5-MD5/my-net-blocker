@@ -58,7 +58,7 @@ class RejectPacketFactoryTest {
 
         assertEquals(3, reject[20].toInt())
         assertEquals(3, reject[21].toInt())
-        assertTrue(ipv4ChecksumValid(reject.copyOfRange(20, reject.size)))
+        assertTrue(checksumValid(reject.copyOfRange(20, reject.size)))
         // Quote = original IP header + first 8 bytes of transport header.
         assertArrayEquals(udp.copyOfRange(0, 28), reject.copyOfRange(28, 56))
     }
@@ -279,9 +279,12 @@ class RejectPacketFactoryTest {
     }
 
     companion object {
-        val SRC_IP = byteArrayOf(192.toByte(), 168, 1, 5)
-        val DST_IP = byteArrayOf(93.toByte(), 184.toByte(), 216.toByte(), 34)
-        val SRC_IP6 = byteArrayOf(0x20, 0x01, 0x0d, 0xb8.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
-        val DST_IP6 = byteArrayOf(0x20, 0x01, 0x0d, 0xb8.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2)
+        private fun bytes(vararg values: Int): ByteArray =
+            ByteArray(values.size) { values[it].toByte() }
+
+        val SRC_IP = bytes(192, 168, 1, 5)
+        val DST_IP = bytes(93, 184, 216, 34)
+        val SRC_IP6 = bytes(0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+        val DST_IP6 = bytes(0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2)
     }
 }
